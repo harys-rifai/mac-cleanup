@@ -72,8 +72,13 @@ Menu:
 7. Safe Caches & Shader Cleanup (caches, Metal shaders, QuickLook, Xcode, package managers, Homebrew, Trash)
 8. Flush DNS Cache
 9. Check Software & Homebrew Updates
+- S. Security & Integrity Audit (FileVault, SIP, Gatekeeper, Firewall, XProtect)
+- P. Performance & Startup Items (top CPU, login items, launch agents, Spotlight)
+- N. Network Information (interface, IP, DNS servers)
+- R. Rebuild System Services (QuickLook, Launch Services, Spotlight reindex)
 - A. Compile Full Diagnostics Report
-- C. Deep Clean (all categories, including simulators, iOS backups, Gradle/Maven, Docker, snapshots)
+- X. Export Diagnostics Report to a file
+- C. Deep Clean (all categories, including simulators, iOS backups, Gradle/Maven, Docker, snapshots, crash reports, browser caches)
 
 ### Air vs Pro behavior
 
@@ -150,6 +155,17 @@ is present in the current directory**, package manager caches
 (npm/yarn/pnpm/bun/pip/uv/go), Xcode build data, Gradle, Homebrew, and can run
 `sudo periodic daily weekly monthly`.
 
+### Automate cleanup
+
+```bash
+./clean-cache.sh --schedule weekly   # install a LaunchAgent (runs 03:30)
+./clean-cache.sh --schedule daily
+./clean-cache.sh --schedule off      # remove the schedule
+```
+
+Installs `~/Library/LaunchAgents/com.harysrifai.maccleanup.plist` and logs to
+`~/Library/Logs/mac-cleanup.log`.
+
 ---
 
 ## maintenance.sh (quick health + maintenance)
@@ -160,8 +176,10 @@ is present in the current directory**, package manager caches
 ```
 
 Health snapshot (battery cycles/health, memory pressure, disk free, thermal),
-DNS flush, macOS update check, Adobe/Microsoft media caches, a large-file report
-(>1 GB in home), disk usage, and an optional `sudo purge`.
+security audit (FileVault, SIP, Gatekeeper, Firewall, XProtect), startup items and
+Spotlight status, network info, DNS flush, macOS update check, Adobe/Microsoft
+media caches, crash-report cleanup, a large-file report (>1 GB in home), disk
+usage with APFS snapshot info, and an optional `sudo purge`.
 
 `--no-updates` skips the potentially slow `softwareupdate -l` check.
 
