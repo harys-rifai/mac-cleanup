@@ -364,6 +364,19 @@ clean_homebrew() {
   log_success "Homebrew cleanup (approx $(human_bytes "$freed"))"
 }
 
+clean_adobe_caches() {
+  log_step "Adobe caches"
+  remove_tree "$HOME/Library/Application Support/Adobe/Common/Media Cache Files" "Adobe media cache"
+  remove_tree "$HOME/Library/Application Support/Adobe/Common/Media Cache" "Adobe media cache (legacy)"
+}
+
+clean_microsoft_caches() {
+  log_step "Microsoft caches"
+  remove_tree "$HOME/Library/Application Support/Microsoft/Teams/Cache" "Microsoft Teams cache"
+  remove_tree "$HOME/Library/Containers/com.microsoft.teams2/Data/Library/Caches" "Microsoft Teams (new) cache"
+  remove_tree "$HOME/Library/Group Containers/UBF8T346G9.Office/Library/Caches" "Microsoft Office cache"
+}
+
 clean_docker() {
   log_step "Docker"
   if ! has_cmd docker; then log_verbose "Docker not installed"; return 0; fi

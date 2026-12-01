@@ -1,451 +1,478 @@
 #!/bin/bash
 # m4-maintenance.sh
-# Apple Silicon M4 MacBook (Air & Pro) Maintenance & Diagnostics Tool
-# Designed to optimize and monitor performance, thermal state, and system health.
+# Apple Silicon MacBook (Air & Pro) Maintenance & Diagnostics.
+# Diagnoses performance, thermal state, battery/SSD health, and reclaims space.
+#
+# Usage: ./m4-maintenance.sh [--dry-run] [--yes] [--verbose]
 
-# Color definitions
-RED='\033[0;31m'
-GREEN='\033[0;32m'
-YELLOW='\033[0;33m'
-BLUE='\033[0;34m'
-PURPLE='\033[0;35m'
-CYAN='\033[0;36m'
-NC='\033[0m' # No Color
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=lib/common.sh
+source "$SCRIPT_DIR/lib/common.sh"
 
-# Check if running on macOS
-if [ "$(uname)" != "Darwin" ]; then
-  echo -e "${RED}❌ Error: This script is only compatible with macOS.${NC}"
-  exit 1
-fi
+usage() {
+  cat <<'EOF'
+Apple Silicon MacBook (Air & Pro) Maintenance
 
-# Detect Chip brand string
-CHIP_BRAND=$(sysctl -n machdep.cpu.brand_string)
-MODEL_NAME=$(system_profiler SPHardwareDataType 2>/dev/null | grep "Model Name" | cut -d: -f2 | xargs)
-MODEL_ID=$(sysctl -n hw.model)
+Usage: ./m4-maintenance.sh [options]
 
-# Header
-show_header() {
-  clear
-  echo -e "${CYAN}======================================================================${NC}"
-  echo -e "${BLUE}⚡ M4 Apple Silicon MacBook Maintenance & Diagnostics Tool ⚡${NC}"
-  echo -e "${CYAN}======================================================================${NC}"
-  echo -e "${YELLOW}Device: ${NC}$MODEL_NAME ($MODEL_ID)"
-  echo -e "${YELLOW}Chipset:${NC} $CHIP_BRAND"
-  echo -e "${YELLOW}OS:     ${NC}macOS $(sw_vers -productVersion) (Build $(sw_vers -buildVersion))"
-  echo -e "${CYAN}----------------------------------------------------------------------${NC}"
+Options:
+  -n, --dry-run   Preview every cleanup action without deleting anything
+  -y, --yes       Assume "yes" for all confirmation prompts
+  -v, --verbose   Show per-item details
+  -h, --help      Show this help and exit
+EOF
 }
 
-# 1. Quick System Diagnostics
+parse_common_flags "$@"
+case $? in
+  10) usage; exit 0 ;;
+  2)  log_error "Unknown option. Use --help."; exit 2 ;;
+esac
+
+require_macos
+detect_hardware
+
+# ---------------------------------------------------------------------------
+# Header
+# ---------------------------------------------------------------------------
+show_header() {
+  clear 2>/dev/null
+  device_header "Apple Silicon MacBook Maintenance & Diagnostics (Air & Pro)"
+  if [ "$DRY_RUN" -eq 1 ]; then
+    log_warn "DRY-RUN mode: cleanup actions will be previewed only."
+  fi
+}
+
+# ---------------------------------------------------------------------------
+# [1] System diagnostics
+# ---------------------------------------------------------------------------
 show_diagnostics() {
   show_header
   echo -e "${BLUE}[1] System Diagnostics & Core Layout${NC}\n"
-  
-  # Core layout
-  local total_cores=$(sysctl -n hw.ncpu)
-  local perf_cores=$(sysctl -n hw.perflevel0.physicalcpu 2>/dev/null || echo "Unknown")
-  local eff_cores=$(sysctl -n hw.perflevel1.physicalcpu 2>/dev/null || echo "Unknown")
-  
-  echo -e "${CYAN}Core Layout:${NC}"
-  echo -e "  • Total Cores:       $total_cores"
-  echo -e "  • Performance Cores: $perf_cores"
-  echo -e "  • Efficiency Cores:  $eff_cores"
-  echo ""
-  
-  # Cache sizes
-  local l1i=$(sysctl -n hw.perflevel0.l1icachesize 2>/dev/null)
-  local l1d=$(sysctl -n hw.perflevel0.l1dcachesize 2>/dev/null)
-  local l2=$(sysctl -n hw.perflevel0.l2cachesize 2>/dev/null)
-  
-  # Convert bytes to KB/MB for display
+
+  local total perf eff
+  total=$(sysctl -n hw.ncpu 2>/dev/null)
+  perf=$(sysctl -n hw.perflevel0.physicalcpu 2>/dev/null || echo "?")
+  eff=$(sysctl -n hw.perflevel1.physicalcpu 2>/dev/null || echo "?")
+
+  log_info "Core layout"
+  printf '   Total cores:        %s\n' "$total"
+  printf '   Performance cores:  %s\n' "$perf"
+  printf '   Efficiency cores:   %s\n' "$eff"
+
+  local l2
+  l2=$(sysctl -n hw.perflevel0.l2cachesize 2>/dev/null)
   if [ -n "$l2" ]; then
-    l2_mb=$((l2 / 1024 / 1024))
-    echo -e "${CYAN}Hardware Cache Size (P-Cores):${NC}"
-    echo -e "  • L1 Instruction Cache: $((l1i / 1024)) KB"
-    echo -e "  • L1 Data Cache:        $((l1d / 1024)) KB"
-    echo -e "  • L2 Cache:             $l2_mb MB"
-    echo ""
+    printf '   P-core L2 cache:    %s MB\n' "$((l2 / 1024 / 1024))"
   fi
 
-  # System features / Info
-  echo -e "${CYAN}System Architecture:${NC}"
-  echo -e "  • Architecture:      $(uname -m)"
-  echo -e "  • Kernel Version:    $(uname -v | cut -d: -f1)"
-  
-  echo -e "\nPress Enter to return to menu..."
-  read -r
+  echo
+  log_info "Environment"
+  printf '   Architecture:       %s\n' "$DEVICE_ARCH"
+  printf '   Kernel:             %s\n' "$(uname -r)"
+  printf '   Uptime:             %s\n' "$(uptime | sed 's/^ *//')"
+  printf '   Load average:       %s\n' "$(sysctl -n vm.loadavg 2>/dev/null | tr -d '{}')"
+  printf '   Thermal pressure:   %s\n' "$(memory_pressure_label)"
+
+  if is_macbook_air; then
+    echo
+    log_info "This is a fanless MacBook Air: prolonged heavy CPU/GPU work throttles by design."
+  elif is_macbook_pro; then
+    echo
+    log_info "This is a MacBook Pro: active cooling keeps sustained performance higher."
+  fi
+
+  press_enter
 }
 
-# 2. Memory & Swap Analysis
+# ---------------------------------------------------------------------------
+# [2] Memory & swap
+# ---------------------------------------------------------------------------
 show_memory_status() {
   show_header
   echo -e "${BLUE}[2] Memory & Swap Pressure Analysis${NC}\n"
-  
-  # Total Physical RAM
-  local total_mem_bytes=$(sysctl -n hw.memsize)
-  local total_mem_gb=$((total_mem_bytes / 1024 / 1024 / 1024))
-  
-  # VM stats parsing
-  local page_size=$(pagesize)
-  local vm_stats=$(vm_stat)
-  
-  get_pages() {
-    echo "$vm_stats" | grep "$1" | awk '{print $NF}' | sed 's/\.//'
-  }
-  
-  local free_pages=$(get_pages "Pages free")
-  local active_pages=$(get_pages "Pages active")
-  local inactive_pages=$(get_pages "Pages inactive")
-  local speculative_pages=$(get_pages "Pages speculative")
-  local wired_pages=$(get_pages "Pages wired down")
-  local compressed_pages=$(get_pages "Pages stored in compressor")
-  
-  local free_gb=$(( (free_pages + speculative_pages) * page_size / 1024 / 1024 / 1024 ))
-  local used_gb=$(( (active_pages + inactive_pages + wired_pages + compressed_pages) * page_size / 1024 / 1024 / 1024 ))
-  local active_gb=$(( active_pages * page_size / 1024 / 1024 / 1024 ))
-  local inactive_gb=$(( inactive_pages * page_size / 1024 / 1024 / 1024 ))
-  local wired_gb=$(( wired_pages * page_size / 1024 / 1024 / 1024 ))
-  local compressed_gb=$(( compressed_pages * page_size / 1024 / 1024 / 1024 ))
-  
-  echo -e "${CYAN}Unified Memory (RAM) Usage:${NC}"
-  echo -e "  • Total Installed: ${GREEN}${total_mem_gb} GB${NC}"
-  echo -e "  • Approx. Used:    ${YELLOW}${used_gb} GB${NC}"
-  echo -e "  • Approx. Free:    ${GREEN}${free_gb} GB${NC}"
-  echo -e "    - Active:        ${active_gb} GB"
-  echo -e "    - Inactive:      ${inactive_gb} GB"
-  echo -e "    - Wired:         ${wired_gb} GB"
-  echo -e "    - Compressed:    ${compressed_gb} GB"
-  echo ""
-  
-  # Memory pressure check
-  echo -e "${CYAN}Memory Pressure Status:${NC}"
-  # Output the memory pressure report
-  if command -v memory_pressure >/dev/null 2>&1; then
-    # Parse a single check or show user-level info
-    echo -e "  Pressure level: $(sysctl -n kern.memo 2>/dev/null || echo "Check vm_stat below")"
-    memory_pressure | head -n 4 | sed 's/^/  /'
-  else
-    echo "  • memory_pressure tool not available."
-  fi
-  echo ""
 
-  # Swap Usage
-  echo -e "${CYAN}NVMe SSD Swap File Usage:${NC}"
-  local swap_info=$(sysctl -n vm.swapusage)
-  echo -e "  • $swap_info"
-  
-  echo -e "\nPress Enter to return to menu..."
-  read -r
+  local vm page_size
+  vm=$(vm_stat)
+  page_size=$(pagesize)
+
+  pages() {
+    printf '%s\n' "$vm" | awk -v k="$1" 'index($0, k) == 1 { gsub(/\./, "", $NF); print $NF; exit }'
+  }
+
+  local free_p active_p inactive_p spec_p wired_p comp_p
+  free_p=$(pages "Pages free")
+  active_p=$(pages "Pages active")
+  inactive_p=$(pages "Pages inactive")
+  spec_p=$(pages "Pages speculative")
+  wired_p=$(pages "Pages wired down")
+  comp_p=$(pages "Pages stored in compressor")
+
+  local gb=$((1024 * 1024 * 1024))
+  local total_gb=${DEVICE_RAM_GB}
+  local free_gb=$(( (free_p + spec_p) * page_size / gb ))
+  local active_gb=$(( active_p * page_size / gb ))
+  local inactive_gb=$(( inactive_p * page_size / gb ))
+  local wired_gb=$(( wired_p * page_size / gb ))
+  local comp_gb=$(( comp_p * page_size / gb ))
+
+  log_info "Unified memory"
+  printf '   Total installed:    %s GB\n' "$total_gb"
+  printf '   Active:             %s GB\n' "$active_gb"
+  printf '   Inactive:           %s GB\n' "$inactive_gb"
+  printf '   Wired:              %s GB\n' "$wired_gb"
+  printf '   Compressed:         %s GB\n' "$comp_gb"
+  printf '   Free (incl. spec):  %s GB\n' "$free_gb"
+
+  echo
+  local level label
+  level=$(sysctl -n kern.memorystatus_vm_pressure_level 2>/dev/null)
+  label=$(memory_pressure_label)
+  case "$label" in
+    Normal)   printf '   Pressure level:     %s%s%s (level %s)\n' "$GREEN" "$label" "$NC" "${level:-?}" ;;
+    Warning)  printf '   Pressure level:     %s%s%s (level %s)\n' "$YELLOW" "$label" "$NC" "${level:-?}" ;;
+    Critical) printf '   Pressure level:     %s%s%s (level %s)\n' "$RED" "$label" "$NC" "${level:-?}" ;;
+    *)        printf '   Pressure level:     %s (level %s)\n' "$label" "${level:-?}" ;;
+  esac
+
+  echo
+  log_info "Swap (NVMe)"
+  printf '   %s\n' "$(sysctl -n vm.swapusage 2>/dev/null)"
+
+  echo
+  log_info "Top memory consumers"
+  ps -axo rss=,comm= 2>/dev/null | sort -rn | head -6 |
+    while read -r kb cmd; do
+      printf '   %6d MB  %s\n' $((kb / 1024)) "${cmd:0:70}"
+    done
+
+  press_enter
 }
 
-# 3. Battery Health & Power Status
+# ---------------------------------------------------------------------------
+# [3] Battery & power
+# ---------------------------------------------------------------------------
 show_battery_health() {
   show_header
   echo -e "${BLUE}[3] Battery Health & Power Status${NC}\n"
-  
-  local power_info=$(system_profiler SPPowerDataType 2>/dev/null)
-  
-  if [ -n "$power_info" ]; then
-    local cycle_count=$(echo "$power_info" | grep "Cycle Count" | awk '{print $3}')
-    local condition=$(echo "$power_info" | grep "Condition" | awk '{print $2}')
-    local capacity=$(echo "$power_info" | grep "Maximum Capacity" | awk '{print $3}' | tr -d '%')
-    
-    echo -e "${CYAN}Battery Health Information:${NC}"
-    echo -e "  • Condition:        ${GREEN}${condition}${NC}"
-    echo -e "  • Cycle Count:      ${YELLOW}${cycle_count}${NC} cycles"
-    if [ -n "$capacity" ]; then
-      echo -e "  • Maximum Capacity: ${GREEN}${capacity}%${NC}"
-    else
-      # Fallback if Maximum Capacity is named differently in system profiler
-      local capacity_alt=$(echo "$power_info" | grep "Maximum Capacity" | awk -F: '{print $2}' | xargs)
-      echo -e "  • Maximum Capacity: ${GREEN}${capacity_alt:-N/A}${NC}"
-    fi
-  else
-    echo -e "${RED}⚠️ Could not read power information.${NC}"
+
+  local sp condition capacity soc charging
+  sp=$(system_profiler SPPowerDataType 2>/dev/null)
+  condition=$(printf '%s\n' "$sp" | awk -F': ' '/Condition:/{print $2; exit}')
+  capacity=$(printf '%s\n' "$sp" | awk -F': ' '/Maximum Capacity:/{print $2; exit}')
+  soc=$(printf '%s\n' "$sp" | awk -F': ' '/State of Charge/{print $2; exit}')
+  charging=$(printf '%s\n' "$sp" | awk -F': ' '/Charging:/{print $2; exit}')
+
+  if [ -z "$condition" ] && [ -z "$capacity" ]; then
+    log_warn "Could not read battery information (desktop Mac or restricted access?)."
+    press_enter
+    return
   fi
-  echo ""
-  
-  # Current power source
-  echo -e "${CYAN}Current Power Source Details:${NC}"
-  pmset -g batt | sed 's/^/  /'
-  
-  echo -e "\nPress Enter to return to menu..."
-  read -r
+
+  local cycle raw design health
+  cycle=$(battery_cycle_count)
+  raw=$(battery_raw_max)
+  design=$(battery_design_capacity)
+  health=""
+  if [ -n "$raw" ] && [ -n "$design" ] && [ "$design" -gt 0 ] 2>/dev/null; then
+    health=$(( raw * 100 / design ))
+  fi
+
+  log_info "Battery health"
+  printf '   Condition:          %s\n' "${condition:-N/A}"
+  printf '   System capacity:    %s\n' "${capacity:-N/A}"
+  [ -n "$health" ] && printf '   Measured health:    %s%% (raw %s / design %s mAh)\n' "$health" "$raw" "$design"
+  printf '   Cycle count:        %s\n' "${cycle:-N/A}"
+  printf '   State of charge:    %s%%\n' "${soc:-N/A}"
+  printf '   Charging:           %s\n' "${charging:-N/A}"
+
+  if [ -n "$cycle" ] && [ "$cycle" -ge 1000 ] 2>/dev/null; then
+    log_warn "Cycle count is at/over 1000. Apple rates these cells ~80% capacity by 1000 cycles."
+  elif [ -n "$cycle" ] && [ "$cycle" -ge 800 ] 2>/dev/null; then
+    log_info "Cycle count is nearing the 1000-cycle service rating."
+  fi
+
+  echo
+  log_info "Power source"
+  pmset -g batt 2>/dev/null | sed 's/^/   /'
+  printf '   Low Power Mode:     %s\n' "$(pmset -g 2>/dev/null | awk '/lowpowermode/{print $2; exit}')"
+
+  press_enter
 }
 
-# 4. Disk & Storage Health
+# ---------------------------------------------------------------------------
+# [4] Disk & storage
+# ---------------------------------------------------------------------------
 show_disk_health() {
   show_header
   echo -e "${BLUE}[4] Disk & Storage Health${NC}\n"
-  
-  # Disk space
-  echo -e "${CYAN}Disk Space Usage:${NC}"
-  df -h / | sed 's/^/  /'
-  echo ""
-  
-  # SMART Status & Hardware Protocol
-  echo -e "${CYAN}SSD Hardware Details & SMART Status:${NC}"
-  local disk_details=$(diskutil info / 2>/dev/null | grep -E "SMART|Protocol|Device / Media Name")
-  if [ -n "$disk_details" ]; then
-    echo "$disk_details" | sed 's/^/  /'
-  else
-    echo "  • APFS Root Volume inspected. Local SMART status can be checked on disk0."
-    diskutil info disk0 2>/dev/null | grep -E "SMART|Protocol|Device / Media Name" | sed 's/^/  /'
-  fi
-  
-  echo -e "\nPress Enter to return to menu..."
-  read -r
+
+  log_info "Root volume usage"
+  df -h / 2>/dev/null | sed 's/^/   /'
+
+  echo
+  log_info "SSD details & S.M.A.R.T."
+  diskutil info / 2>/dev/null | grep -E "Device / Media Name|Protocol|SMART Status|Disk Size" | sed 's/^/   /'
+
+  echo
+  log_info "Largest items in home (may take a moment)"
+  du -sk "$HOME"/* "$HOME"/.[!.]* 2>/dev/null | sort -rn | head -6 |
+    while read -r kb path; do
+      [ -z "$path" ] && continue
+      printf '   %8s  %s\n' "$(human_bytes $((kb * 1024)))" "${path#$HOME/}"
+    done
+
+  press_enter
 }
 
-# 5. Thermal & Throttling Check
+# ---------------------------------------------------------------------------
+# [5] Thermal
+# ---------------------------------------------------------------------------
 show_thermals() {
   show_header
   echo -e "${BLUE}[5] Thermal & Throttling Diagnostics${NC}\n"
-  
-  # MacBook Air warning
-  if [[ "$MODEL_NAME" == *"Air"* ]]; then
-    echo -e "${YELLOW}ℹ️ Notice: MacBook Air models are fanless. They rely on passive cooling.${NC}"
-    echo -e "  Sustained heavy CPU/GPU tasks will trigger thermal throttling to control heat."
-  elif [[ "$MODEL_NAME" == *"Pro"* ]]; then
-    echo -e "${GREEN}ℹ️ Notice: MacBook Pro models have active fan cooling.${NC}"
-    echo -e "  Keep fan vents clear of obstructions for optimum performance."
+
+  if is_macbook_air; then
+    log_warn "Fanless MacBook Air: passive cooling. Sustained load triggers throttling to protect the chip."
+  elif is_macbook_pro; then
+    log_info "MacBook Pro with active cooling. Keep vents unobstructed for peak sustained performance."
   fi
-  echo ""
-  
-  echo -e "${CYAN}Current System Thermal Warning Levels:${NC}"
-  local therm_info=$(pmset -g therm)
-  if [ -n "$therm_info" ]; then
-    echo "$therm_info" | sed 's/^/  /'
-  else
-    echo "  • No warnings. System temperatures are within optimal range."
+
+  echo
+  log_info "Thermal warning levels (pmset -g therm)"
+  pmset -g therm 2>/dev/null | sed 's/^/   /'
+  printf '   Memory pressure:    %s\n' "$(memory_pressure_label)"
+
+  if device_has_fan; then
+    echo
+    if has_cmd powermetrics; then
+      if confirm "Sample fan speed & CPU temperature now? (needs sudo)"; then
+        if require_sudo; then
+          log_info "Sampling SMC sensors..."
+          sudo powermetrics --samplers smc -n 1 -i 200 2>/dev/null |
+            grep -iE 'fan|temperature|throttl' | sed 's/^/   /' || log_warn "No fan data returned."
+        fi
+      fi
+    else
+      log_info "powermetrics not available; skipping fan sampling."
+    fi
   fi
-  
-  echo -e "\nPress Enter to return to menu..."
-  read -r
+
+  press_enter
 }
 
-# 6. Rosetta 2 & App Translation Check
+# ---------------------------------------------------------------------------
+# [6] Rosetta 2 / translation
+# ---------------------------------------------------------------------------
 show_rosetta_status() {
   show_header
-  echo -e "${BLUE}[6] Rosetta 2 & Intel App Translation Check${NC}\n"
-  
-  # Check if Rosetta 2 is installed
-  if [ -d "/Library/Apple/usr/libexec/oah" ]; then
-    echo -e "Rosetta 2 Status: ${GREEN}Installed (oahd active)${NC}"
+  echo -e "${BLUE}[6] Rosetta 2 & App Translation Status${NC}\n"
+
+  if rosetta_installed; then
+    log_success "Rosetta 2 is installed."
   else
-    echo -e "Rosetta 2 Status: ${YELLOW}Not Installed${NC} (System is strictly running arm64 native code)"
+    log_info "Rosetta 2 is not installed — the system is running native arm64 code only."
   fi
-  echo ""
-  
-  # Check Rosetta translated running processes
-  echo -e "${CYAN}Running processes translated by Rosetta (x86_64 / Intel):${NC}"
-  
-  # Get processes and check
-  local translated_proc=$(ps -ax -o pid,command,sysctl.proc_translated 2>/dev/null | grep " 1$")
-  
-  if [ -n "$translated_proc" ]; then
-    echo -e "${YELLOW}PIDs and Processes running under Intel emulation:${NC}"
-    echo "$translated_proc" | awk '{print "  PID " $1 ": " $2}' | cut -c1-80
-    echo -e "\n${YELLOW}💡 Tip: Native arm64 apps run much more efficiently and consume less battery.${NC}"
-    echo -e "   Check if Apple Silicon native updates are available for these applications."
+
+  echo
+  log_info "Running processes executing Intel (x86_64) binaries"
+  local running
+  running=$(running_translated_processes)
+  if [ -n "$running" ]; then
+    printf '%s\n' "$running" | sed 's/^/   /'
+    echo
+    log_warn "Native arm64 apps use less power and battery. Look for Apple Silicon updates."
   else
-    echo -e "${GREEN}✓ Great! No processes are running under Rosetta 2 emulation.${NC}"
-    echo -e "   All running applications are natively compiled for Apple Silicon (arm64)."
+    log_success "No translated Intel processes detected (native arm64)."
   fi
-  
-  echo -e "\nPress Enter to return to menu..."
-  read -r
+
+  echo
+  log_info "Installed Intel-only apps (candidates for native updates)"
+  local intel
+  intel=$(installed_intel_apps)
+  if [ -n "$intel" ]; then
+    printf '%s\n' "$intel" | head -20 | sed 's/^/   /'
+    local count
+    count=$(printf '%s\n' "$intel" | wc -l | tr -d ' ')
+    [ "$count" -gt 20 ] && printf '   ... and %s more\n' "$((count - 20))"
+  else
+    log_success "No Intel-only applications found."
+  fi
+
+  press_enter
 }
 
-# 7. Safe Caches & Shader Cleanup
+# ---------------------------------------------------------------------------
+# [7] Safe cleanup
+# ---------------------------------------------------------------------------
 run_cleanup() {
   show_header
-  echo -e "${BLUE}[7] Safe Caches & Metal Shader Cleanup${NC}\n"
-  
-  # User cache size check
-  echo -e "Checking cache sizes before clearing..."
-  if [ -d ~/Library/Caches ]; then
-    echo -n "  • User Application Cache size: "
-    du -sh ~/Library/Caches 2>/dev/null | awk '{print $1}'
-  fi
-  
-  # Metal Cache check
-  if [ -d ~/Library/Caches/com.apple.metal ]; then
-    echo -n "  • Metal Shader Compiler Cache size: "
-    du -sh ~/Library/Caches/com.apple.metal 2>/dev/null | awk '{print $1}'
-  fi
-  
-  # Xcode DerivedData check
-  if [ -d ~/Library/Developer/Xcode/DerivedData ]; then
-    echo -n "  • Xcode DerivedData size: "
-    du -sh ~/Library/Developer/Xcode/DerivedData 2>/dev/null | awk '{print $1}'
-  fi
-  
-  echo -e "\nProceeding with cleanup operations..."
-  
-  # 1. Clear system/user caches (safe ones, skip protected OS cache directories)
-  echo -e "🧹 Clearing User Application Caches (skipping protected folders)..."
-  for dir in ~/Library/Caches/*; do
-    case "$dir" in
-      *CloudKit*|*FamilyCircle*|*Safari*|*com.apple.Safari*|*com.apple.containment*)
-        # Keep OS/Browser critical session data intact
-        ;;
-      *)
-        rm -rf "$dir" 2>/dev/null
-        ;;
-    esac
-  done
-  
-  # 2. Clear Metal Shader cache (forces recompiling shaders for optimum M4 GPU performance)
-  echo -e "🧹 Clearing Metal Shader Caches..."
-  rm -rf ~/Library/Caches/com.apple.metal/* 2>/dev/null
-  
-  # 3. Clear Xcode Derived Data (if exists)
-  if [ -d ~/Library/Developer/Xcode/DerivedData ]; then
-    echo -e "🧹 Clearing Xcode DerivedData..."
-    rm -rf ~/Library/Developer/Xcode/DerivedData/* 2>/dev/null
-  fi
-  
-  # 4. Clear npm and yarn caches
-  if command -v npm >/dev/null 2>&1; then
-    echo -e "🧹 Clearing npm cache..."
-    npm cache clean --force >/dev/null 2>&1
-  fi
-  if command -v yarn >/dev/null 2>&1; then
-    echo -e "🧹 Clearing yarn cache..."
-    yarn cache clean >/dev/null 2>&1
-  fi
-  
-  # 5. Homebrew Cache Cleanup
-  if command -v brew >/dev/null 2>&1; then
-    echo -e "🧹 Cleaning up Homebrew caches..."
-    brew cleanup --prune=all >/dev/null 2>&1
+  echo -e "${BLUE}[7] Safe Caches & Shader Cleanup${NC}\n"
+
+  log_info "Current sizes"
+  printf '   User caches:      %s\n' "$(dir_human_size "$HOME/Library/Caches")"
+  printf '   Metal shaders:    %s\n' "$(dir_human_size "$HOME/Library/Caches/com.apple.metal")"
+  printf '   Xcode DerivedData:%s\n' "$(dir_human_size "$HOME/Library/Developer/Xcode/DerivedData")"
+
+  echo
+  if ! confirm "Run safe cleanup now?"; then
+    log_info "Skipped."
+    press_enter
+    return
   fi
 
-  # 6. Trash purge
-  echo -e "🧹 Emptying User Trash..."
-  rm -rf ~/.Trash/* 2>/dev/null
+  clean_user_caches
+  clean_metal_cache
+  clean_quicklook_cache
+  clean_xcode
+  clean_dev_caches
+  clean_homebrew
+  clean_trash
 
-  echo -e "\n${GREEN}✅ Safe caches and GPU Shaders cleared successfully!${NC}"
-  
-  # Purging RAM (requires sudo)
-  echo -e "\nWould you like to purge inactive RAM? (Requires sudo password)"
-  read -p "Purge inactive memory? (y/n): " purge_choice
-  if [ "$purge_choice" = "y" ]; then
-    echo -e "${YELLOW}Running 'sudo purge' to release inactive memory pages...${NC}"
-    sudo purge
-    echo -e "${GREEN}✓ Memory purged.${NC}"
+  print_summary
+
+  echo
+  if confirm "Purge inactive RAM now? (needs sudo)"; then
+    if [ "$DRY_RUN" -eq 1 ]; then
+      log_info "[dry-run] would run: sudo purge"
+    elif require_sudo; then
+      sudo purge && log_success "Inactive memory purged."
+    fi
   fi
 
-  echo -e "\nPress Enter to return to menu..."
-  read -r
+  press_enter
 }
 
-# 8. Flush DNS Cache
+# ---------------------------------------------------------------------------
+# [C] Deep clean
+# ---------------------------------------------------------------------------
+run_deep_clean() {
+  show_header
+  echo -e "${BLUE}[C] Deep Clean (all categories)${NC}\n"
+  log_warn "Deep clean removes build data, caches, backups and snapshots. Review carefully."
+  if ! confirm "Continue with deep clean?"; then
+    log_info "Skipped."
+    press_enter
+    return
+  fi
+
+  clean_user_caches
+  clean_metal_cache
+  clean_quicklook_cache
+  clean_user_logs
+  clean_xcode
+  clean_simulators
+  clean_ios_backups
+  clean_gradle
+  clean_maven
+  clean_dev_caches
+  clean_homebrew
+  clean_docker
+  clean_trash
+  if confirm "Also empty ~/Downloads?"; then clean_downloads; fi
+  clean_tm_snapshots
+
+  print_summary
+  press_enter
+}
+
+# ---------------------------------------------------------------------------
+# [8] DNS
+# ---------------------------------------------------------------------------
 flush_dns() {
   show_header
   echo -e "${BLUE}[8] Flush DNS Cache${NC}\n"
-  
-  echo -e "This will flush the local mDNSResponder DNS cache."
-  echo -e "Requires admin permissions (sudo)."
-  
-  sudo dscacheutil -flushcache
-  sudo killall -HUP mDNSResponder
-  
-  echo -e "\n${GREEN}✅ DNS Cache successfully flushed!${NC}"
-  
-  echo -e "\nPress Enter to return to menu..."
-  read -r
+  if [ "$DRY_RUN" -eq 1 ]; then
+    log_info "[dry-run] would flush DNS cache (dscacheutil + mDNSResponder)"
+    press_enter
+    return
+  fi
+  if ! require_sudo; then press_enter; return; fi
+  sudo dscacheutil -flushcache 2>/dev/null
+  sudo killall -HUP mDNSResponder 2>/dev/null
+  log_success "DNS cache flushed."
+  press_enter
 }
 
-# 9. Check Software Updates
+# ---------------------------------------------------------------------------
+# [9] Updates
+# ---------------------------------------------------------------------------
 check_updates() {
   show_header
-  echo -e "${BLUE}[9] Check Software & Homebrew Updates${NC}\n"
-  
-  echo -e "${CYAN}Checking for macOS system software updates...${NC}"
-  softwareupdate -l
-  echo ""
-  
-  if command -v brew >/dev/null 2>&1; then
-    echo -e "${CYAN}Checking for Homebrew package updates...${NC}"
-    brew update
-    local brew_outdated=$(brew outdated)
-    if [ -n "$brew_outdated" ]; then
-      echo -e "\n${YELLOW}Outdated Packages found:${NC}"
-      echo "$brew_outdated" | sed 's/^/  /'
-      echo -e "\nRun 'brew upgrade' to upgrade them."
+  echo -e "${BLUE}[9] Software & Homebrew Updates${NC}\n"
+
+  log_info "macOS software updates"
+  softwareupdate -l 2>&1 | sed 's/^/   /'
+
+  echo
+  if has_cmd brew; then
+    log_info "Homebrew outdated packages"
+    brew update >/dev/null 2>&1
+    local outdated
+    outdated=$(brew outdated 2>/dev/null)
+    if [ -n "$outdated" ]; then
+      printf '%s\n' "$outdated" | sed 's/^/   /'
+      log_info "Run 'brew upgrade' to update them."
     else
-      echo -e "${GREEN}✓ All Homebrew packages are up to date!${NC}"
+      log_success "All Homebrew packages are up to date."
     fi
   else
-    echo -e "Homebrew is not installed on this system."
+    log_info "Homebrew is not installed."
   fi
-  
-  echo -e "\nPress Enter to return to menu..."
-  read -r
+
+  press_enter
 }
 
-# A. Run All Diagnostics & Simple Maintenance
+# ---------------------------------------------------------------------------
+# [A] Full report
+# ---------------------------------------------------------------------------
 run_all_diagnostics() {
   show_header
-  echo -e "${BLUE}[A] Running Comprehensive Diagnostics Report...${NC}\n"
-  
-  echo -e "${CYAN}------------------ CPU & Core Layout ------------------${NC}"
-  local total_cores=$(sysctl -n hw.ncpu)
-  local perf_cores=$(sysctl -n hw.perflevel0.physicalcpu 2>/dev/null || echo "Unknown")
-  local eff_cores=$(sysctl -n hw.perflevel1.physicalcpu 2>/dev/null || echo "Unknown")
-  echo -e "Chip:                 $CHIP_BRAND"
-  echo -e "Model Name / ID:      $MODEL_NAME ($MODEL_ID)"
-  echo -e "Performance/E-Cores:  $perf_cores Physical P-Cores, $eff_cores Physical E-Cores (Total: $total_cores)"
-  
-  echo -e "\n${CYAN}------------------ Unified Memory ------------------${NC}"
-  local total_mem_bytes=$(sysctl -n hw.memsize)
-  local total_mem_gb=$((total_mem_bytes / 1024 / 1024 / 1024))
-  echo -e "Total Physical RAM:   ${total_mem_gb} GB"
-  sysctl -n vm.swapusage
-  
-  echo -e "\n${CYAN}------------------ Battery & Health ------------------${NC}"
-  local power_info=$(system_profiler SPPowerDataType 2>/dev/null)
-  if [ -n "$power_info" ]; then
-    local cycle_count=$(echo "$power_info" | grep "Cycle Count" | awk '{print $3}')
-    local condition=$(echo "$power_info" | grep "Condition" | awk '{print $2}')
-    local capacity=$(echo "$power_info" | grep "Maximum Capacity" | awk '{print $3}')
-    echo -e "Battery Condition:    ${GREEN}${condition}${NC}"
-    echo -e "Cycle Count:          ${YELLOW}${cycle_count}${NC} cycles"
-    echo -e "Maximum Capacity:     ${GREEN}${capacity:-N/A}${NC}"
+  echo -e "${BLUE}[A] Comprehensive Diagnostics Report${NC}\n"
+
+  echo -e "${CYAN}-- CPU & Cores --${NC}"
+  printf '   Chip:            %s\n' "$DEVICE_CHIP"
+  printf '   Model:           %s (%s)\n' "$DEVICE_MODEL_NAME" "$DEVICE_MODEL_ID"
+  printf '   P/E cores:       %s / %s (total %s)\n' \
+    "$(sysctl -n hw.perflevel0.physicalcpu 2>/dev/null)" \
+    "$(sysctl -n hw.perflevel1.physicalcpu 2>/dev/null)" \
+    "$(sysctl -n hw.ncpu 2>/dev/null)"
+
+  echo -e "\n${CYAN}-- Memory --${NC}"
+  printf '   RAM:             %s GB\n' "$DEVICE_RAM_GB"
+  printf '   Swap:            %s\n' "$(sysctl -n vm.swapusage 2>/dev/null)"
+  printf '   Pressure:        %s\n' "$(memory_pressure_label)"
+
+  echo -e "\n${CYAN}-- Battery --${NC}"
+  local cycle raw design health
+  cycle=$(battery_cycle_count); raw=$(battery_raw_max); design=$(battery_design_capacity)
+  [ -n "$raw" ] && [ -n "$design" ] && [ "$design" -gt 0 ] 2>/dev/null && health=$(( raw * 100 / design ))
+  printf '   Cycle count:     %s\n' "${cycle:-N/A}"
+  printf '   Measured health: %s\n' "${health:+$health%}"
+  pmset -g batt 2>/dev/null | tail -1 | sed 's/^/   /'
+
+  echo -e "\n${CYAN}-- Storage --${NC}"
+  df -h / 2>/dev/null | tail -1 | awk '{printf "   Root: %s total, %s used, %s free (%s)\n", $2, $3, $4, $5}'
+  diskutil info / 2>/dev/null | grep -E "SMART Status|Protocol" | sed 's/^/   /'
+
+  echo -e "\n${CYAN}-- Thermal --${NC}"
+  pmset -g therm 2>/dev/null | sed 's/^/   /'
+
+  echo -e "\n${CYAN}-- Rosetta --${NC}"
+  if [ -n "$(running_translated_processes)" ]; then
+    printf '   Translated processes running: %s\n' "$(running_translated_processes | wc -l | tr -d ' ')"
   else
-    echo -e "Power Info:           Unavailable"
+    printf '   Translated processes running: 0 (native arm64)\n'
   fi
-  
-  echo -e "\n${CYAN}------------------ Storage Health ------------------${NC}"
-  local disk_details=$(diskutil info / 2>/dev/null | grep -E "SMART|Protocol|Device / Media Name" | xargs)
-  echo -e "SSD Specs & SMART:    $disk_details"
-  df -h / | tail -n 1 | awk '{print "APFS Storage:         Total: " $2 ", Used: " $3 ", Free: " $4 " (" $5 " used)"}'
-  
-  echo -e "\n${CYAN}------------------ Thermal & Throttling ------------------${NC}"
-  local therm_info=$(pmset -g therm | xargs)
-  if [ -n "$therm_info" ]; then
-    echo -e "Thermal Warning:      $therm_info"
-  else
-    echo -e "Thermal Warning:      ${GREEN}No warning levels registered${NC}"
-  fi
-  
-  echo -e "\n${CYAN}------------------ Rosetta 2 Status ------------------${NC}"
-  local translated_proc=$(ps -ax -o pid,command,sysctl.proc_translated 2>/dev/null | grep " 1$" | wc -l | xargs)
-  if [ "$translated_proc" -eq 0 ]; then
-    echo -e "Rosetta 2 Apps:       ${GREEN}0 processes currently running translated${NC} (100% native arm64)"
-  else
-    echo -e "Rosetta 2 Apps:       ${YELLOW}$translated_proc processes running under translation (Intel emulation)${NC}"
-  fi
-  
-  echo -e "\n${CYAN}======================================================================${NC}"
-  echo -e "${GREEN}Report compilation complete!${NC}"
-  
-  echo -e "\nPress Enter to return to menu..."
-  read -r
+
+  hr
+  log_success "Report complete."
+  press_enter
 }
 
-# Main Menu loop
+# ---------------------------------------------------------------------------
+# Main menu
+# ---------------------------------------------------------------------------
 while true; do
   show_header
   echo -e "1. Quick System Diagnostics & Core Layout"
@@ -454,15 +481,16 @@ while true; do
   echo -e "4. Disk & Storage Health"
   echo -e "5. Thermal & Throttling Check"
   echo -e "6. Rosetta 2 & App Translation Check"
-  echo -e "7. Safe Caches & Metal Shader Cleanup"
+  echo -e "7. Safe Caches & Shader Cleanup"
   echo -e "8. Flush DNS Cache"
   echo -e "9. Check Software & Homebrew Updates"
-  echo -e "A. Compile All Diagnostics Report"
+  echo -e "A. Compile Full Diagnostics Report"
+  echo -e "C. Deep Clean (all categories)"
   echo -e "0. Exit"
-  echo -e "${CYAN}======================================================================${NC}"
-  
+  hr
+
   read -p "Select option: " choice
-  
+
   case $choice in
     1) show_diagnostics ;;
     2) show_memory_status ;;
@@ -474,12 +502,13 @@ while true; do
     8) flush_dns ;;
     9) check_updates ;;
     A|a) run_all_diagnostics ;;
-    0) 
-      echo -e "\n${GREEN}👋 Exiting. Keep your M4 Mac running fast and cool!${NC}"
-      break 
+    C|c) run_deep_clean ;;
+    0)
+      echo -e "\n${GREEN}Exiting. Keep your MacBook running fast and cool.${NC}"
+      break
       ;;
     *)
-      echo -e "${RED}Invalid selection. Please try again.${NC}"
+      log_error "Invalid selection."
       sleep 1
       ;;
   esac

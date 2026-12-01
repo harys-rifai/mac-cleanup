@@ -1,56 +1,158 @@
 #!/bin/bash
 # maintenance.sh
-# Additional MacBook maintenance tasks
-# by Harys & Copilot
+# Additional MacBook maintenance: health snapshot, DNS, updates, app caches.
+# Works on MacBook Air and MacBook Pro (Apple Silicon and Intel).
+#
+# Usage: ./maintenance.sh [--dry-run] [--yes] [--no-updates] [--verbose]
 
-echo "🔧 Starting additional MacBook maintenance..."
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=lib/common.sh
+source "$SCRIPT_DIR/lib/common.sh"
 
-# 1. Clear DNS cache
-echo "🗑 Clearing DNS cache..."
-if command -v dscacheutil >/dev/null 2>&1; then
-  sudo dscacheutil -flushcache
-  sudo killall -HUP mDNSResponder
-  echo "✅ DNS cache cleared"
-else
-  echo "⚠️ dscacheutil not found, skipping DNS cache clear"
+SKIP_UPDATES=0
+
+usage() {
+  cat <<'EOF'
+Additional MacBook maintenance
+
+Usage: ./maintenance.sh [options]
+
+Options:
+  -n, --dry-run     Preview cleanup actions without deleting anything
+  -y, --yes         Assume "yes" for confirmation prompts
+      --no-updates  Skip the macOS software update check
+  -v, --verbose     Show per-item details
+  -h, --help        Show this help and exit
+EOF
+}
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -n|--dry-run)   DRY_RUN=1 ;;
+    -y|--yes)       ASSUME_YES=1 ;;
+    -v|--verbose)   VERBOSE=1 ;;
+    --no-updates)   SKIP_UPDATES=1 ;;
+    -h|--help)      usage; exit 0 ;;
+    *)              log_error "Unknown option: $1"; exit 2 ;;
+  esac
+  shift
+done
+
+require_macos
+detect_hardware
+
+device_header "MacBook Maintenance (Air & Pro)"
+[ "$DRY_RUN" -eq 1 ] && log_warn "DRY-RUN mode: nothing will be deleted."
+
+# ---------------------------------------------------------------------------
+# 1. Hardware health snapshot
+# ---------------------------------------------------------------------------
+echo
+log_step "Hardware health snapshot"
+
+local_cycle=$(battery_cycle_count)
+local_raw=$(battery_raw_max)
+local_design=$(battery_design_capacity)
+health=""
+if [ -n "$local_raw" ] && [ -n "$local_design" ] && [ "$local_design" -gt 0 ] 2>/dev/null; then
+  health=$(( local_raw * 100 / local_design ))
 fi
 
-# 2. Check for software updates
-echo "🔍 Checking for software updates..."
-if command -v softwareupdate >/dev/null 2>&1; then
-  softwareupdate --list
-else
-  echo "⚠️ softwareupdate command not found"
+printf '   Battery cycles:    %s\n' "${local_cycle:-N/A}"
+printf '   Battery health:    %s\n' "${health:+$health%}"
+printf '   Memory pressure:   %s\n' "$(memory_pressure_label)"
+printf '   Disk free:         %s\n' "$(disk_free_human)"
+printf '   Thermal warnings:  %s\n' "$(pmset -g therm 2>/dev/null | grep -c 'No thermal warning' | awk '{print ($1>0)?"none":"present"}')"
+
+if is_macbook_air; then
+  log_info "Fanless MacBook Air: avoid sustained heavy workloads while charging in warm rooms."
+elif is_macbook_pro; then
+  log_info "MacBook Pro: keep vents clear for best sustained performance."
 fi
 
-# 3. Clear Adobe cache (if Adobe apps installed)
-echo "🗑 Checking for Adobe cache..."
-if [ -d "~/Library/Application Support/Adobe" ]; then
-  echo "📦 Adobe Application Support size:"
-  du -sh ~/Library/Application Support/Adobe 2>/dev/null
-  read -p "Clear Adobe cache? (y/n): " ans
-  [ "$ans" = "y" ] && rm -rf ~/Library/Application Support/Adobe/* && echo "✅ Adobe cache cleared"
-else
-  echo "⏩ No Adobe Application Support folder found"
+# ---------------------------------------------------------------------------
+# 2. DNS cache
+# ---------------------------------------------------------------------------
+echo
+log_step "DNS cache"
+if [ "$DRY_RUN" -eq 1 ]; then
+  log_info "[dry-run] would flush DNS cache (dscacheutil + mDNSResponder)"
+elif require_sudo; then
+  sudo dscacheutil -flushcache 2>/dev/null
+  sudo killall -HUP mDNSResponder 2>/dev/null
+  log_success "DNS cache flushed."
 fi
 
-# 4. Clear Microsoft cache (if Microsoft apps installed)
-echo "🗑 Checking for Microsoft cache..."
-if [ -d "~/Library/Application Support/Microsoft" ]; then
-  echo "📦 Microsoft Application Support size:"
-  du -sh ~/Library/Application Support/Microsoft 2>/dev/null
-  read -p "Clear Microsoft cache? (y/n): " ans
-  [ "$ans" = "y" ] && rm -rf ~/Library/Application Support/Microsoft/* && echo "✅ Microsoft cache cleared"
+# ---------------------------------------------------------------------------
+# 3. Software updates
+# ---------------------------------------------------------------------------
+echo
+log_step "macOS software updates"
+if [ "$SKIP_UPDATES" -eq 1 ]; then
+  log_info "Skipped (--no-updates)."
+elif has_cmd softwareupdate; then
+  softwareupdate -l 2>&1 | sed 's/^/   /'
 else
-  echo "⏩ No Microsoft Application Support folder found"
+  log_warn "softwareupdate not available."
 fi
 
-# 5. Check for large files (>1GB) in home directory
-echo "🔍 Checking for large files (>1GB) in home directory..."
-find ~ -type f -size +1G 2>/dev/null | head -10
+# ---------------------------------------------------------------------------
+# 4. App caches (Adobe / Microsoft)
+# ---------------------------------------------------------------------------
+echo
+if [ -n "$(find "$HOME/Library/Application Support/Adobe" -maxdepth 0 2>/dev/null)" ] ||
+   [ -e "$HOME/Library/Application Support/Adobe/Common/Media Cache Files" ]; then
+  if confirm "Clear Adobe media caches?"; then
+    clean_adobe_caches
+  else
+    log_info "Adobe caches skipped."
+  fi
+else
+  log_verbose "No Adobe cache found."
+fi
 
-# 6. Check disk usage
-echo "💾 Disk usage:"
-df -h
+if [ -e "$HOME/Library/Application Support/Microsoft" ] ||
+   [ -e "$HOME/Library/Containers/com.microsoft.teams2" ]; then
+  if confirm "Clear Microsoft app caches?"; then
+    clean_microsoft_caches
+  else
+    log_info "Microsoft caches skipped."
+  fi
+else
+  log_verbose "No Microsoft cache found."
+fi
 
-echo "✅ Additional maintenance finished!"
+# ---------------------------------------------------------------------------
+# 5. Large files (>1 GB) in home
+# ---------------------------------------------------------------------------
+echo
+log_step "Large files (>1 GB) in home"
+large=$(find "$HOME" -type f -size +1G -print 2>/dev/null | head -10)
+if [ -n "$large" ]; then
+  printf '%s\n' "$large" | while IFS= read -r f; do
+    printf '   %8s  %s\n' "$(human_bytes "$(bytes_of "$f")")" "$f"
+  done
+else
+  log_success "No files larger than 1 GB found."
+fi
+
+# ---------------------------------------------------------------------------
+# 6. Disk usage
+# ---------------------------------------------------------------------------
+echo
+log_step "Disk usage (all volumes)"
+df -h 2>/dev/null | sed 's/^/   /'
+
+# ---------------------------------------------------------------------------
+# 7. Optional: purge inactive RAM
+# ---------------------------------------------------------------------------
+echo
+if confirm "Purge inactive RAM? (needs sudo)"; then
+  if [ "$DRY_RUN" -eq 1 ]; then
+    log_info "[dry-run] would run: sudo purge"
+  elif require_sudo; then
+    sudo purge && log_success "Inactive memory purged."
+  fi
+fi
+
+print_summary
