@@ -1,91 +1,90 @@
 #!/bin/bash
-# mac-cleanup.sh
-# Advanced housekeeping script untuk macOS
-# by Harys & Copilot
+# mac-read_clean.sh
+# Read-only disk audit for macOS, then optional hand-off to the interactive cleaner.
+# Reports how much space each cleanup category can reclaim.
+#
+# Usage: ./mac-read_clean.sh [--verbose] [--yes]
 
-# Fungsi untuk hitung size folder
-check_size() {
-  local path=$1
-  if [ -d "$path" ]; then
-    du -sh "$path" 2>/dev/null
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=lib/common.sh
+source "$SCRIPT_DIR/lib/common.sh"
+
+usage() {
+  cat <<'EOF'
+Disk cleanup audit (read-only)
+
+Usage: ./mac-read_clean.sh [options]
+
+Options:
+  -y, --yes       Auto-launch the cleaner after the audit
+  -v, --verbose   Show per-item details
+  -h, --help      Show this help and exit
+EOF
+}
+
+parse_common_flags "$@"
+case $? in
+  10) usage; exit 0 ;;
+  2)  log_error "Unknown option. Use --help."; exit 2 ;;
+esac
+
+require_macos
+detect_hardware
+
+device_header "Disk Cleanup Audit (read-only)"
+
+TOTAL=0
+
+scan() {
+  local label=$1 path=$2
+  [ -e "$path" ] || return 0
+  local b
+  b=$(bytes_of "$path")
+  TOTAL=$((TOTAL + b))
+  printf '   %-40s %10s\n' "$label" "$(human_bytes "$b")"
+}
+
+log_info "Reclaimable categories"
+scan "User application caches"        "$HOME/Library/Caches"
+scan "Metal shader cache"             "$HOME/Library/Caches/com.apple.metal"
+scan "QuickLook thumbnails"           "$HOME/Library/Caches/com.apple.QuickLook.thumbnailcache"
+scan "Downloads"                      "$HOME/Downloads"
+scan "Trash"                          "$HOME/.Trash"
+scan "User logs"                      "$HOME/Library/Logs"
+scan "Xcode DerivedData"              "$HOME/Library/Developer/Xcode/DerivedData"
+scan "Xcode iOS DeviceSupport"        "$HOME/Library/Developer/Xcode/iOS DeviceSupport"
+scan "CoreSimulator caches"           "$HOME/Library/Developer/CoreSimulator/Caches"
+scan "iOS device backups"             "$HOME/Library/Application Support/MobileSync/Backup"
+scan "Gradle caches"                  "$HOME/.gradle/caches"
+scan "Maven repository"               "$HOME/.m2/repository"
+scan "Homebrew cache"                 "$HOME/Library/Caches/Homebrew"
+scan "GarageBand loops"               "/Library/Application Support/GarageBand"
+scan "Project node_modules (here)"    "./node_modules"
+
+echo
+if has_cmd docker && docker info >/dev/null 2>&1; then
+  log_info "Docker reclaimable (docker system df)"
+  docker system df 2>/dev/null | sed 's/^/   /'
+  echo
+fi
+
+if has_cmd tmutil; then
+  local_snaps=$(tmutil listlocalsnapshots / 2>/dev/null | grep -c -E '^com\.apple\.TimeMachine\..*\.local$')
+  printf '   %-40s %10s\n' "Local Time Machine snapshots" "$local_snaps snapshot(s)"
+  echo
+fi
+
+hr
+log_success "Total reclaimable (dirs above): $(human_bytes "$TOTAL")"
+log_info "Free space now: $(disk_free_human) on /"
+hr
+log_info "For safe deletion use: ./mac-cleanup.sh (or ./m4-maintenance.sh option 7/C)."
+
+echo
+if confirm "Launch the interactive cleaner now?"; then
+  if [ "$DRY_RUN" -eq 1 ]; then
+    exec "$SCRIPT_DIR/mac-cleanup.sh" --dry-run
   else
-    echo "No directory: $path"
+    exec "$SCRIPT_DIR/mac-cleanup.sh"
   fi
-}
-
-# Fungsi hapus cache user apps (skip protected)
-clean_user_cache() {
-  echo "🗑 Cleaning ~/Library/Caches (skip protected)..."
-  for dir in ~/Library/Caches/*; do
-    case "$dir" in
-      *CloudKit*|*FamilyCircle*|*Safari*|*com.apple*)
-        echo "⏩ Skip protected: $dir"
-        ;;
-      *)
-        echo "🗑 Removing: $dir"
-        rm -rf "$dir"
-        ;;
-    esac
-  done
-}
-
-# Fungsi hapus GarageBand loops
-clean_garageband() {
-  echo "🗑 Cleaning GarageBand loops..."
-  rm -rf /Library/Application\ Support/GarageBand/*
-}
-
-# Fungsi hapus Time Machine snapshots
-clean_snapshots() {
-  echo "📦 Listing Time Machine snapshots..."
-  tmutil listlocalsnapshots /
-  read -p "Hapus semua snapshots? (y/n): " ans
-  if [ "$ans" = "y" ]; then
-    for snap in $(tmutil listlocalsnapshots / | awk '{print $4}'); do
-      echo "🗑 Deleting snapshot: $snap"
-      sudo tmutil deletelocalsnapshots "$snap"
-    done
-  fi
-}
-
-# Menu opsi
-while true; do
-  echo "=============================="
-  echo "🧹 Mac Cleanup Options"
-  echo "=============================="
-  echo "1. System Cache (~Library/Caches)"
-  echo "2. Downloads Folder"
-  echo "3. Trash"
-  echo "4. Xcode DerivedData"
-  echo "5. Android Studio / Gradle Cache"
-  echo "6. Docker Images & Containers"
-  echo "7. Homebrew Cache"
-  echo "8. Log Files"
-  echo "9. Node Modules (current project)"
-  echo "10. GarageBand Loops"
-  echo "11. Time Machine Snapshots"
-  echo "A. All-in-One Cleanup"
-  echo "0. Exit"
-  echo "=============================="
-
-  read -p "Pilih kategori: " choice
-
-  case $choice in
-    1) echo "📦 Size System Cache:"; check_size ~/Library/Caches; read -p "Hapus cache user apps? (y/n): " ans; [ "$ans" = "y" ] && clean_user_cache ;;
-    2) echo "📦 Size Downloads:"; check_size ~/Downloads; read -p "Hapus Downloads? (y/n): " ans; [ "$ans" = "y" ] && rm -rf ~/Downloads/* ;;
-    3) echo "📦 Size Trash:"; check_size ~/.Trash; read -p "Empty Trash? (y/n): " ans; [ "$ans" = "y" ] && rm -rf ~/.Trash/* ;;
-    4) echo "📦 Size Xcode DerivedData:"; check_size ~/Library/Developer/Xcode/DerivedData; read -p "Hapus DerivedData? (y/n): " ans; [ "$ans" = "y" ] && rm -rf ~/Library/Developer/Xcode/DerivedData/* ;;
-    5) echo "📦 Size Gradle Cache:"; check_size ~/.gradle/caches; read -p "Hapus Gradle cache? (y/n): " ans; [ "$ans" = "y" ] && rm -rf ~/.gradle/caches/* ;;
-    6) echo "📦 Docker Disk Usage:"; docker system df; read -p "Prune Docker (hapus unused)? (y/n): " ans; [ "$ans" = "y" ] && docker system prune -a -f ;;
-    7) echo "📦 Homebrew Cache Size:"; brew cleanup -n; read -p "Cleanup Homebrew? (y/n): " ans; [ "$ans" = "y" ] && brew cleanup --prune=all ;;
-    8) echo "📦 Log Files Size:"; check_size /var/log; check_size ~/Library/Logs; read -p "Hapus user logs? (y/n): " ans; [ "$ans" = "y" ] && rm -rf ~/Library/Logs/*; echo "⚠️ System logs in /var/log require sudo manual cleanup." ;;
-    9) if [ -d "./node_modules" ]; then echo "📦 Node Modules Size:"; check_size ./node_modules; read -p "Hapus node_modules? (y/n): " ans; [ "$ans" = "y" ] && rm -rf ./node_modules; else echo "⏩ Tidak ada folder node_modules."; fi ;;
-    10) echo "📦 GarageBand Loops Size:"; check_size /Library/Application\ Support/GarageBand; read -p "Hapus GarageBand loops? (y/n): " ans; [ "$ans" = "y" ] && clean_garageband ;;
-    11) clean_snapshots ;;
-    A|a) echo "🚀 All-in-One Cleanup running..."; clean_user_cache; rm -rf ~/Downloads/* ~/.Trash/* ~/Library/Developer/Xcode/DerivedData/* ~/.gradle/caches/*; docker system prune -a -f; brew cleanup --prune=all; rm -rf ~/Library/Logs/*; [ -d "./node_modules" ] && rm -rf ./node_modules; clean_garageband; clean_snapshots; echo "✅ All-in-One Cleanup finished!" ;;
-    0) echo "❌ Exit"; break ;;
-    *) echo "Invalid choice" ;;
-  esac
-done
-
-echo "✅ Done!"
+fi
