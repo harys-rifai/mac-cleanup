@@ -459,8 +459,10 @@ run_all_diagnostics() {
   pmset -g therm 2>/dev/null | sed 's/^/   /'
 
   echo -e "\n${CYAN}-- Rosetta --${NC}"
-  if [ -n "$(running_translated_processes)" ]; then
-    printf '   Translated processes running: %s\n' "$(running_translated_processes | wc -l | tr -d ' ')"
+  local running
+  running=$(running_translated_processes)
+  if [ -n "$running" ]; then
+    printf '   Translated processes running: %s\n' "$(printf '%s\n' "$running" | wc -l | tr -d ' ')"
   else
     printf '   Translated processes running: 0 (native arm64)\n'
   fi
