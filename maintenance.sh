@@ -62,7 +62,11 @@ printf '   Battery cycles:    %s\n' "${local_cycle:-N/A}"
 printf '   Battery health:    %s\n' "${health:+$health%}"
 printf '   Memory pressure:   %s\n' "$(memory_pressure_label)"
 printf '   Disk free:         %s\n' "$(disk_free_human)"
-printf '   Thermal warnings:  %s\n' "$(pmset -g therm 2>/dev/null | grep -c 'No thermal warning' | awk '{print ($1>0)?"none":"present"}')"
+if pmset -g therm 2>/dev/null | grep -q "No thermal warning"; then
+  printf '   Thermal warnings:  none recorded\n'
+else
+  printf '   Thermal warnings:  reported (run m4-maintenance.sh option 5)\n'
+fi
 
 if is_macbook_air; then
   log_info "Fanless MacBook Air: avoid sustained heavy workloads while charging in warm rooms."
@@ -100,8 +104,7 @@ fi
 # 4. App caches (Adobe / Microsoft)
 # ---------------------------------------------------------------------------
 echo
-if [ -n "$(find "$HOME/Library/Application Support/Adobe" -maxdepth 0 2>/dev/null)" ] ||
-   [ -e "$HOME/Library/Application Support/Adobe/Common/Media Cache Files" ]; then
+if [ -d "$HOME/Library/Application Support/Adobe" ]; then
   if confirm "Clear Adobe media caches?"; then
     clean_adobe_caches
   else
@@ -111,8 +114,8 @@ else
   log_verbose "No Adobe cache found."
 fi
 
-if [ -e "$HOME/Library/Application Support/Microsoft" ] ||
-   [ -e "$HOME/Library/Containers/com.microsoft.teams2" ]; then
+if [ -d "$HOME/Library/Application Support/Microsoft" ] ||
+   [ -d "$HOME/Library/Containers/com.microsoft.teams2" ]; then
   if confirm "Clear Microsoft app caches?"; then
     clean_microsoft_caches
   else

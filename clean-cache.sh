@@ -1,44 +1,70 @@
 #!/bin/bash
-# cleanup-webdev.sh
-# Script untuk bersihin cache web development di macOS
+# clean-cache.sh
+# Non-interactive web/development cache cleanup for macOS.
+# Clears caches, build artifacts, package manager caches and runs maintenance.
+#
+# Usage: ./clean-cache.sh [--dry-run] [--yes] [--verbose]
 
-echo "🧹 Starting cleanup..."
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=lib/common.sh
+source "$SCRIPT_DIR/lib/common.sh"
 
-# 1. Bersihkan cache sistem & aplikasi
-echo "🗑 Clearing ~/Library/Caches..."
-rm -rf ~/Library/Caches/*
+usage() {
+  cat <<'EOF'
+Web & development cache cleanup
 
-# 2. Bersihkan npm & yarn cache
-if command -v npm >/dev/null 2>&1; then
-  echo "🗑 Clearing npm cache..."
-  npm cache clean --force
+Usage: ./clean-cache.sh [options]
+
+Options:
+  -n, --dry-run   Preview what would be removed without deleting anything
+  -y, --yes       Assume "yes" (also enables privileged periodic maintenance)
+  -v, --verbose   Show per-item details
+  -h, --help      Show this help and exit
+EOF
+}
+
+parse_common_flags "$@"
+case $? in
+  10) usage; exit 0 ;;
+  2)  log_error "Unknown option. Use --help."; exit 2 ;;
+esac
+
+require_macos
+detect_hardware
+
+device_header "Web & Development Cache Cleanup"
+[ "$DRY_RUN" -eq 1 ] && log_warn "DRY-RUN mode: nothing will be deleted."
+
+# 1. User application caches (protected session caches skipped)
+clean_user_caches
+
+# 2. Project build artifacts (only inside a project directory)
+clean_project_builds
+
+# 3. Package manager / toolchain caches
+clean_dev_caches
+
+# 4. Xcode build data
+clean_xcode
+
+# 5. Gradle (Android Studio)
+clean_gradle
+
+# 6. Homebrew
+clean_homebrew
+
+# 7. macOS periodic maintenance
+echo
+log_step "macOS periodic maintenance"
+if [ "$DRY_RUN" -eq 1 ]; then
+  log_info "[dry-run] would run: sudo periodic daily weekly monthly"
+elif confirm "Run 'sudo periodic daily weekly monthly'?"; then
+  if require_sudo; then
+    sudo periodic daily weekly monthly
+    log_success "Periodic maintenance complete."
+  fi
+else
+  log_info "Periodic maintenance skipped."
 fi
 
-if command -v yarn >/dev/null 2>&1; then
-  echo "🗑 Clearing yarn cache..."
-  yarn cache clean
-fi
-
-# 3. Bersihkan folder build tools
-echo "🗑 Removing build caches (.next, vite, angular)..."
-rm -rf .next node_modules/.vite .angular/cache dist
-
-# 4. Bersihkan Xcode DerivedData
-echo "🗑 Clearing Xcode DerivedData..."
-rm -rf ~/Library/Developer/Xcode/DerivedData/*
-
-# 5. Bersihkan Gradle cache (Android Studio)
-echo "🗑 Clearing Gradle cache..."
-rm -rf ~/.gradle/caches/
-
-# 6. Bersihkan Homebrew cache
-if command -v brew >/dev/null 2>&1; then
-  echo "🗑 Running brew cleanup..."
-  brew cleanup
-fi
-
-# 7. Jalankan periodic maintenance
-echo "🗑 Running macOS periodic maintenance..."
-sudo periodic daily weekly monthly
-
-echo "✅ Cleanup finished!"
+print_summary
