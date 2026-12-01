@@ -514,6 +514,144 @@ battery_design_capacity() {
 }
 
 # ---------------------------------------------------------------------------
+# Security, performance & network diagnostics
+# ---------------------------------------------------------------------------
+security_audit() {
+  log_step "Security & system integrity"
+  local v
+  v=$(fdesetup status 2>/dev/null)
+  printf '   FileVault:         %s\n' "${v:-unknown}"
+  v=$(csrutil status 2>/dev/null | sed 's/.*status: //; s/\.$//')
+  printf '   SIP:               %s\n' "${v:-unknown}"
+  v=$(spctl --status 2>/dev/null)
+  printf '   Gatekeeper:        %s\n' "${v:-unknown}"
+  if [ -x /usr/libexec/ApplicationFirewall/socketfilterfw ]; then
+    v=$(/usr/libexec/ApplicationFirewall/socketfilterfw --getglobalstate 2>/dev/null | sed 's/Firewall is //')
+    printf '   Firewall:          %s\n' "${v:-unknown}"
+  fi
+  v=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" \
+        /Library/Apple/System/Library/CoreServices/XProtect.bundle/Contents/Info.plist 2>/dev/null)
+  [ -z "$v" ] && v=$(pkgutil --pkgs 2>/dev/null | grep -o 'XProtectPayloads[^ ]*' | sort | tail -1)
+  printf '   XProtect:          %s\n' "${v:-unknown}"
+}
+
+spotlight_status() {
+  local s
+  s=$(mdutil -s / 2>/dev/null | sed -n '2p' | xargs)
+  printf '   Spotlight (/):     %s\n' "${s:-unknown}"
+}
+
+startup_items_report() {
+  log_step "Startup & background items"
+  local items ua sd
+  items=$(osascript -e 'tell application "System Events" to get the name of every login item' 2>/dev/null)
+  printf '   Login items:       %s\n' "${items:-none}"
+  ua=$(find "$HOME/Library/LaunchAgents" -maxdepth 1 -name '*.plist' 2>/dev/null | wc -l | tr -d ' ')
+  sd=$(find /Library/LaunchAgents /Library/LaunchDaemons -maxdepth 1 -name '*.plist' 2>/dev/null | wc -l | tr -d ' ')
+  printf '   User agents:       %s\n' "$ua"
+  printf '   System agents:     %s\n' "$sd"
+  spotlight_status
+}
+
+top_cpu_processes() {
+  log_step "Top CPU consumers"
+  ps -axo pcpu=,pid=,comm= 2>/dev/null | sort -rn | head -6 |
+    while read -r cpu pid cmd; do
+      printf '   %5s%%  PID %-7s %s\n' "$cpu" "$pid" "${cmd:0:60}"
+    done
+}
+
+network_info() {
+  log_step "Network"
+  local iface ip dns
+  iface=$(route -n get default 2>/dev/null | awk '/interface:/{print $2; exit}')
+  [ -z "$iface" ] && iface=en0
+  ip=$(ipconfig getifaddr "$iface" 2>/dev/null)
+  printf '   Interface:         %s\n' "$iface"
+  printf '   IP address:        %s\n' "${ip:-none}"
+  dns=$(scutil --dns 2>/dev/null | awk -F': ' '/nameserver\[/{print $2}' | sort -u | tr '\n' ' ')
+  printf '   DNS servers:       %s\n' "${dns:-unknown}"
+}
+
+# ---------------------------------------------------------------------------
+# Extra cleanup targets
+# ---------------------------------------------------------------------------
+clean_diagnostic_reports() {
+  log_step "Crash & diagnostic reports"
+  clean_dir_contents "$HOME/Library/Logs/DiagnosticReports" "" "User diagnostic reports"
+  [ -d /Library/Logs/DiagnosticReports ] || return 0
+  if [ "$DRY_RUN" -eq 1 ]; then
+    log_info "[dry-run] would clear system diagnostic reports (needs sudo)"
+    return 0
+  fi
+  if ! confirm "Clear system diagnostic reports? (needs sudo)"; then return 0; fi
+  if ! require_sudo; then return 0; fi
+  local before after freed
+  before=$(bytes_of /Library/Logs/DiagnosticReports)
+  sudo find /Library/Logs/DiagnosticReports -mindepth 1 -maxdepth 1 -exec rm -rf -- {} + 2>/dev/null
+  after=$(bytes_of /Library/Logs/DiagnosticReports)
+  freed=$((before - after)); [ "$freed" -lt 0 ] && freed=0
+  FREED_BYTES=$((FREED_BYTES + freed))
+  log_success "System diagnostic reports: freed $(human_bytes "$freed")"
+}
+
+clean_browser_caches() {
+  log_step "Browser & chat app caches"
+  local entries entry label path proc
+  entries="Google Chrome|$HOME/Library/Caches/Google/Chrome|Google Chrome
+Microsoft Edge|$HOME/Library/Caches/Microsoft Edge|Microsoft Edge
+Brave|$HOME/Library/Caches/BraveSoftware/Brave-Browser|Brave Browser
+Firefox|$HOME/Library/Caches/Firefox|firefox
+Slack|$HOME/Library/Caches/com.tinyspeck.slackmacgap|Slack
+Spotify|$HOME/Library/Caches/com.spotify.client|Spotify"
+  while IFS='|' read -r label path proc; do
+    [ -z "$label" ] && continue
+    [ -d "$path" ] || continue
+    if pgrep -x "$proc" >/dev/null 2>&1; then
+      log_warn "$label is running; skipping its cache."
+      continue
+    fi
+    clean_dir_contents "$path" "" "$label cache"
+  done <<< "$entries"
+}
+
+# ---------------------------------------------------------------------------
+# Service maintenance
+# ---------------------------------------------------------------------------
+rebuild_launch_services() {
+  log_step "Rebuild Launch Services database"
+  if [ "$DRY_RUN" -eq 1 ]; then
+    log_info "[dry-run] would rebuild Launch Services"
+    return 0
+  fi
+  if ! confirm "Rebuild Launch Services? (resets 'Open With' associations)"; then return 0; fi
+  /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister \
+    -kill -r -domain local -domain system -domain user >/dev/null 2>&1
+  log_success "Launch Services rebuilt."
+}
+
+reindex_spotlight() {
+  log_step "Reindex Spotlight"
+  if [ "$DRY_RUN" -eq 1 ]; then
+    log_info "[dry-run] would reindex Spotlight on /"
+    return 0
+  fi
+  if ! confirm "Reindex Spotlight on / ? This is heavy and can take a while."; then return 0; fi
+  if ! require_sudo; then return 0; fi
+  sudo mdutil -E / >/dev/null 2>&1 && log_success "Spotlight reindex requested."
+}
+
+storage_snapshot_report() {
+  log_step "APFS snapshots & free space"
+  diskutil info / 2>/dev/null | grep -E "Container Free Space|Volume Free Space" | sed 's/^/   /'
+  if has_cmd tmutil; then
+    local n
+    n=$(tmutil listlocalsnapshots / 2>/dev/null | grep -c -E '\.local$')
+    printf '   Local snapshots:   %s\n' "$n"
+  fi
+}
+
+# ---------------------------------------------------------------------------
 # Summary
 # ---------------------------------------------------------------------------
 print_summary() {

@@ -222,6 +222,9 @@ show_disk_health() {
       printf '   %8s  %s\n' "$(human_bytes $((kb * 1024)))" "${path#$HOME/}"
     done
 
+  echo
+  storage_snapshot_report
+
   press_enter
 }
 
@@ -303,6 +306,118 @@ show_rosetta_status() {
 }
 
 # ---------------------------------------------------------------------------
+# [S] Security & integrity
+# ---------------------------------------------------------------------------
+show_security() {
+  show_header
+  echo -e "${BLUE}[S] Security & Integrity Audit${NC}\n"
+  security_audit
+  echo
+  log_info "Recommended: FileVault On, SIP enabled, Gatekeeper assessments enabled, Firewall on."
+  press_enter
+}
+
+# ---------------------------------------------------------------------------
+# [P] Performance & startup
+# ---------------------------------------------------------------------------
+show_performance() {
+  show_header
+  echo -e "${BLUE}[P] Performance & Startup Items${NC}\n"
+  top_cpu_processes
+  echo
+  startup_items_report
+  echo
+  log_info "Too many agents? Review ~/Library/LaunchAgents and Login Items in System Settings."
+  press_enter
+}
+
+# ---------------------------------------------------------------------------
+# [N] Network
+# ---------------------------------------------------------------------------
+show_network() {
+  show_header
+  echo -e "${BLUE}[N] Network Information${NC}\n"
+  network_info
+  echo
+  log_info "Use option 8 to flush the DNS cache if name resolution looks stale."
+  press_enter
+}
+
+# ---------------------------------------------------------------------------
+# [R] Rebuild system services
+# ---------------------------------------------------------------------------
+show_services() {
+  show_header
+  echo -e "${BLUE}[R] Rebuild System Services${NC}\n"
+  log_info "QuickLook reset, Launch Services rebuild and Spotlight reindex."
+  echo
+  if confirm "Reset QuickLook thumbnails?"; then
+    clean_quicklook_cache
+  fi
+  rebuild_launch_services
+  reindex_spotlight
+  press_enter
+}
+
+# ---------------------------------------------------------------------------
+# [X] Export report
+# ---------------------------------------------------------------------------
+export_report() {
+  show_header
+  echo -e "${BLUE}[X] Export Diagnostics Report${NC}\n"
+  local out
+  if [ -d "$HOME/Desktop" ]; then
+    out="$HOME/Desktop/mac-maintenance-report-$(date +%Y%m%d-%H%M%S).txt"
+  else
+    out="$PWD/mac-maintenance-report-$(date +%Y%m%d-%H%M%S).txt"
+  fi
+  {
+    echo "MacBook Maintenance Report"
+    echo "Generated: $(date)"
+    echo
+    echo "## System"
+    sw_vers 2>/dev/null
+    echo "Model: $DEVICE_MODEL_NAME ($DEVICE_MODEL_ID)"
+    echo "Chip:  $DEVICE_CHIP  |  RAM: ${DEVICE_RAM_GB} GB  |  Arch: $DEVICE_ARCH"
+    echo
+    echo "## Battery"
+    pmset -g batt 2>/dev/null
+    echo "Cycle count: $(battery_cycle_count)"
+    echo "Raw max / design: $(battery_raw_max) / $(battery_design_capacity) mAh"
+    echo
+    echo "## Storage"
+    df -h /System/Volumes/Data 2>/dev/null
+    diskutil info / 2>/dev/null | grep -E "SMART Status|Protocol|Container Free Space"
+    echo
+    echo "## Thermal"
+    pmset -g therm 2>/dev/null
+    echo "Memory pressure level: $(sysctl -n kern.memorystatus_vm_pressure_level 2>/dev/null)"
+    echo
+    echo "## Security"
+    fdesetup status 2>/dev/null
+    csrutil status 2>/dev/null
+    spctl --status 2>/dev/null
+    /usr/libexec/ApplicationFirewall/socketfilterfw --getglobalstate 2>/dev/null
+    echo
+    echo "## Startup"
+    osascript -e 'tell application "System Events" to get the name of every login item' 2>/dev/null
+    echo
+    echo "## Network"
+    route -n get default 2>/dev/null | grep -E "interface|gateway"
+    scutil --dns 2>/dev/null | awk -F': ' '/nameserver\[/{print "nameserver " $2}' | sort -u
+    echo
+    echo "## Top CPU"
+    ps -axo pcpu=,pid=,comm= 2>/dev/null | sort -rn | head -10
+  } > "$out" 2>&1
+  if [ -s "$out" ]; then
+    log_success "Report written: $out"
+  else
+    log_error "Could not write report."
+  fi
+  press_enter
+}
+
+# ---------------------------------------------------------------------------
 # [7] Safe cleanup
 # ---------------------------------------------------------------------------
 run_cleanup() {
@@ -371,6 +486,8 @@ run_deep_clean() {
   clean_trash
   if confirm "Also empty ~/Downloads?"; then clean_downloads; fi
   clean_tm_snapshots
+  clean_diagnostic_reports
+  clean_browser_caches
 
   print_summary
   press_enter
@@ -467,6 +584,13 @@ run_all_diagnostics() {
     printf '   Translated processes running: 0 (native arm64)\n'
   fi
 
+  echo
+  security_audit
+  echo
+  startup_items_report
+  echo
+  network_info
+
   hr
   log_success "Report complete."
   press_enter
@@ -486,7 +610,12 @@ while true; do
   echo -e "7. Safe Caches & Shader Cleanup"
   echo -e "8. Flush DNS Cache"
   echo -e "9. Check Software & Homebrew Updates"
+  echo -e "S. Security & Integrity Audit"
+  echo -e "P. Performance & Startup Items"
+  echo -e "N. Network Information"
+  echo -e "R. Rebuild System Services (QuickLook / LaunchServices / Spotlight)"
   echo -e "A. Compile Full Diagnostics Report"
+  echo -e "X. Export Diagnostics Report to File"
   echo -e "C. Deep Clean (all categories)"
   echo -e "0. Exit"
   hr
@@ -503,6 +632,11 @@ while true; do
     7) run_cleanup ;;
     8) flush_dns ;;
     9) check_updates ;;
+    S|s) show_security ;;
+    P|p) show_performance ;;
+    N|n) show_network ;;
+    R|r) show_services ;;
+    X|x) export_report ;;
     A|a) run_all_diagnostics ;;
     C|c) run_deep_clean ;;
     0)
