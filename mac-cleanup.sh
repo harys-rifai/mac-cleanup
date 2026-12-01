@@ -33,7 +33,7 @@ require_macos
 detect_hardware
 
 show_menu() {
-  clear 2>/dev/null
+  if [ -t 1 ]; then clear 2>/dev/null; fi
   device_header "Mac Cleanup Options (Air & Pro)"
   [ "$DRY_RUN" -eq 1 ] && log_warn "DRY-RUN mode: nothing will be deleted."
   echo -e " 1. System Cache (~/Library/Caches)"

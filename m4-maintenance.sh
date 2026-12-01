@@ -36,7 +36,7 @@ detect_hardware
 # Header
 # ---------------------------------------------------------------------------
 show_header() {
-  clear 2>/dev/null
+  if [ -t 1 ]; then clear 2>/dev/null; fi
   device_header "Apple Silicon MacBook Maintenance & Diagnostics (Air & Pro)"
   if [ "$DRY_RUN" -eq 1 ]; then
     log_warn "DRY-RUN mode: cleanup actions will be previewed only."
@@ -207,8 +207,8 @@ show_disk_health() {
   show_header
   echo -e "${BLUE}[4] Disk & Storage Health${NC}\n"
 
-  log_info "Root volume usage"
-  df -h / 2>/dev/null | sed 's/^/   /'
+  log_info "Volume usage (Data volume holds user files)"
+  df -h / /System/Volumes/Data 2>/dev/null | sed 's/^/   /'
 
   echo
   log_info "SSD details & S.M.A.R.T."
@@ -452,7 +452,7 @@ run_all_diagnostics() {
   pmset -g batt 2>/dev/null | tail -1 | sed 's/^/   /'
 
   echo -e "\n${CYAN}-- Storage --${NC}"
-  df -h / 2>/dev/null | tail -1 | awk '{printf "   Root: %s total, %s used, %s free (%s)\n", $2, $3, $4, $5}'
+  df -h /System/Volumes/Data 2>/dev/null | tail -1 | awk '{printf "   Data: %s total, %s used, %s free (%s)\n", $2, $3, $4, $5}'
   diskutil info / 2>/dev/null | grep -E "SMART Status|Protocol" | sed 's/^/   /'
 
   echo -e "\n${CYAN}-- Thermal --${NC}"
